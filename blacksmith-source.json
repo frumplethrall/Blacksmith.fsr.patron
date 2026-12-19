@@ -1,0 +1,27 @@
+{
+  "schema": "blacksmith.source.v1",
+  "kind": "patron",
+  "id": "fsr",
+  "name": "AMD FSR Upscaler Patron",
+  "description": "Translates AMD FidelityFX Super Resolution calls onto Apple Silicon MetalFX temporal upscaling.",
+  "owner": "frumplethrall",
+  "repo": "frumplethrall/Blacksmith.fsr.patron",
+  "homepage": "https://github.com/frumplethrall/Blacksmith.fsr.patron",
+  "version": "0.2.0.0",
+  "abi_gen": 4,
+  "min_sdk_version": "0.4.0.0",
+  "provides": [
+    "polish.fsr",
+    "guest.rpc.fsr"
+  ],
+  "requires": [],
+  "assets": [
+    {
+      "role": "patron",
+      "filename": "fsr.patron.zip",
+      "url": "https://github.com/frumplethrall/Blacksmith.fsr.patron/releases/latest/download/fsr.patron.zip",
+      "sha256": "",
+      "bytes": 0
+    }
+  ]
+}

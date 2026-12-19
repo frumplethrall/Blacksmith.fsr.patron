@@ -3,12 +3,14 @@
  * Pure-C23 Option A GPU test for Patron "fsr.v1" (AMD FSR 3.1 / FSR 4 -> Forge doorways).
  */
 #include "p_fsr_contract.h"
+#include "bs_abi_guest_rpc.h"
 #include "bs_shopkeep_host.h"
 #include "bs_bellows_mem_ops.h"
 #include "bs_forge_display_contract.h"
 #include "bs_forge_frame_contract.h"
 #include "bs_forge_resource_contract.h"
 #include "bs_forge_sync_contract.h"
+#include "p_fsr_rpc.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -169,6 +171,49 @@ int main(void) {
         }
         if (!fg_ok) { fprintf(stderr, "[FAIL] T3_FSR_FG\n"); fails++; }
         else        { printf("[PASS] T3_FSR_FG: FSR 3.1/4 FrameGen -> M5 FrameInterp exact\n"); }
+
+        /* T4: Generic Guest RPC capability ("guest.rpc.fsr") end-to-end contract */
+        int rpc_ok = 0;
+        bs_cap_info_v1_t rinfo;
+        bs_mem_zero(NULL, &rinfo, sizeof(rinfo));
+        const bs_guest_rpc_service_v1_t *rpc =
+            (bs_host_resolve_capability(host, BS_CAP_DOMAIN_POLISH, P_FSR_RPC_CAP_NAME, &rinfo) == BS_FORGE_OK)
+                ? (const bs_guest_rpc_service_v1_t *)rinfo.service_ptr : NULL;
+        if (rpc && rpc->size >= (uint32_t)sizeof(*rpc) && rpc->abi_version == BS_GUEST_RPC_ABI_V1 && rpc->call) {
+            p_fsr_rpc_caps_t rcaps = { 0u, 0u };
+            p_fsr_rpc_res_in_t rin = { 1920u, 1080u, P_FSR_QUALITY_QUALITY, 0u };
+            p_fsr_rpc_res_out_t rout = { 0u, 0u };
+            p_fsr_rpc_jphase_in_t jpin = { 1280u, 1920u };
+            p_fsr_rpc_jphase_out_t jpout = { 0u };
+            p_fsr_rpc_joff_in_t join = { 0u, 18u };
+            p_fsr_rpc_joff_out_t joout = { 0.0f, 0.0f };
+            p_fsr_rpc_create_t cr = { 0u, 128u, 128u, 256u, 256u, P_FSR_ENABLE_DEPTH_INVERTED, 0u, 0u, 0u, 0u };
+            p_fsr_rpc_handle_t rh = { 0u };
+            uint32_t olen = 0u;
+            if (rpc->call(rpc->ctx, P_FSR_RPC_OP_GET_CAPS, NULL, 0u, &rcaps, sizeof(rcaps), &olen) == BS_FORGE_OK &&
+                rcaps.sr_supported &&
+                rpc->call(rpc->ctx, P_FSR_RPC_OP_QUERY_RES, &rin, sizeof(rin), &rout, sizeof(rout), &olen) == BS_FORGE_OK &&
+                rout.render_w == 1280u && rout.render_h == 720u &&
+                rpc->call(rpc->ctx, P_FSR_RPC_OP_QUERY_JITTER_PHASE, &jpin, sizeof(jpin), &jpout, sizeof(jpout), &olen) == BS_FORGE_OK &&
+                jpout.phase_count >= 16u &&
+                rpc->call(rpc->ctx, P_FSR_RPC_OP_QUERY_JITTER_OFF, &join, sizeof(join), &joout, sizeof(joout), &olen) == BS_FORGE_OK &&
+                rpc->call(rpc->ctx, P_FSR_RPC_OP_CREATE_CTX, &cr, sizeof(cr), &rh, sizeof(rh), &olen) == BS_FORGE_OK &&
+                rh.handle != 0u) {
+                p_fsr_rpc_dispatch_t dd = { 0 };
+                dd.ctx_handle = rh.handle; dd.color_slot = 1u; dd.output_slot = 2u;
+                dd.mv_scale_x = 1.0f; dd.mv_scale_y = 1.0f; dd.pre_exposure = 1.0f;
+                dd.frame_time_delta_ms = 16.666f; dd.reset = 1u;
+                bs_core_fx_encode_t fxp;
+                bs_mem_zero(NULL, &fxp, sizeof(fxp));
+                if (rpc->call(rpc->ctx, P_FSR_RPC_OP_PREPARE_DISP, &dd, sizeof(dd), &fxp, sizeof(fxp), &olen) == BS_FORGE_OK &&
+                    olen == sizeof(fxp) && (fxp.fx_slot & BS_POLISH_FX_ID_TAG) != 0u &&
+                    rpc->call(rpc->ctx, P_FSR_RPC_OP_DESTROY_CTX, &rh, sizeof(rh), NULL, 0u, NULL) == BS_FORGE_OK) {
+                    rpc_ok = 1;
+                }
+            }
+        }
+        if (!rpc_ok) { fprintf(stderr, "[FAIL] T4_GUEST_RPC\n"); fails++; }
+        else         { printf("[PASS] T4_GUEST_RPC: guest.rpc.fsr caps/res/jitter/ctx/prepare/destroy exact\n"); }
 
         for (uint32_t i = 0u; i < 9u; i++) res->vt->destroy_tex(res->res, tex[i], 0ull);
     }

@@ -8,11 +8,13 @@
  * Rule 6: ZERO mutable globals.
  */
 #include "p_fsr_contract.h"
+#include "bs_abi_guest_rpc.h"
 #include "bs_forge_runtime_contract.h"
 #include "bs_bellows_lock.h"
 #include "bs_bellows_mem_ops.h"
 #include "bs_forge_frame_contract.h"
 #include "bs_forge_polish_contract.h"
+#include "p_fsr_rpc.h"
 
 #include <string.h>
 
@@ -32,7 +34,8 @@ typedef struct fsr_patron_ctx {
     const bs_forge_polish_service_v1_t *polish;
     bs_lock_t                           lock;
     fsr_ctx_slot_t                      ctxs[P_FSR_MAX_CTXS];
-    p_fsr_service_v1_t                 service;
+    p_fsr_service_v1_t                  service;
+    bs_guest_rpc_service_v1_t           rpc_service;
 } fsr_patron_ctx_t;
 
 static void fsr_set_cas(const fsr_patron_ctx_t *s, uint32_t enable, float sharpness) {
@@ -226,6 +229,139 @@ static int fsr_execute_direct(void *ctx, struct bs_core_cmd_enc *enc_or_null,
                ? BS_FORGE_OK : BS_FORGE_ERR_INVALID;
 }
 
+typedef int (*fsr_rpc_fn_t)(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                            void *out_buf, uint32_t out_cap, uint32_t *out_len);
+
+static int fsr_rpc_get_caps(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                            void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    (void)in_buf; (void)in_len;
+    if (!out_buf || out_cap < (uint32_t)sizeof(p_fsr_rpc_caps_t)) return BS_FORGE_ERR_INVALID;
+    p_fsr_rpc_caps_t caps = { 0u, 0u };
+    int rc = fsr_get_caps(s, &caps.sr_supported, &caps.fg_supported);
+    if (rc != BS_FORGE_OK) return rc;
+    (void)bs_mem_copy(NULL, out_buf, out_cap, &caps, sizeof(caps));
+    if (out_len) *out_len = (uint32_t)sizeof(caps);
+    return BS_FORGE_OK;
+}
+
+static int fsr_rpc_query_res(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                             void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    if (!in_buf || in_len < (uint32_t)sizeof(p_fsr_rpc_res_in_t) ||
+        !out_buf || out_cap < (uint32_t)sizeof(p_fsr_rpc_res_out_t)) {
+        return BS_FORGE_ERR_INVALID;
+    }
+    p_fsr_rpc_res_in_t req;
+    (void)bs_mem_copy(NULL, &req, sizeof(req), in_buf, sizeof(req));
+    p_fsr_rpc_res_out_t rep = { 0u, 0u };
+    int rc = fsr_query_render_res(s, req.disp_w, req.disp_h, req.quality,
+                                  &rep.render_w, &rep.render_h);
+    if (rc != BS_FORGE_OK) return rc;
+    (void)bs_mem_copy(NULL, out_buf, out_cap, &rep, sizeof(rep));
+    if (out_len) *out_len = (uint32_t)sizeof(rep);
+    return BS_FORGE_OK;
+}
+
+static int fsr_rpc_query_jphase(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                                void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    if (!in_buf || in_len < (uint32_t)sizeof(p_fsr_rpc_jphase_in_t) ||
+        !out_buf || out_cap < (uint32_t)sizeof(p_fsr_rpc_jphase_out_t)) {
+        return BS_FORGE_ERR_INVALID;
+    }
+    p_fsr_rpc_jphase_in_t req;
+    (void)bs_mem_copy(NULL, &req, sizeof(req), in_buf, sizeof(req));
+    p_fsr_rpc_jphase_out_t rep = { fsr_query_jitter_phase_count(s, req.render_w, req.disp_w) };
+    (void)bs_mem_copy(NULL, out_buf, out_cap, &rep, sizeof(rep));
+    if (out_len) *out_len = (uint32_t)sizeof(rep);
+    return BS_FORGE_OK;
+}
+
+static int fsr_rpc_query_joff(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                              void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    if (!in_buf || in_len < (uint32_t)sizeof(p_fsr_rpc_joff_in_t) ||
+        !out_buf || out_cap < (uint32_t)sizeof(p_fsr_rpc_joff_out_t)) {
+        return BS_FORGE_ERR_INVALID;
+    }
+    p_fsr_rpc_joff_in_t req;
+    (void)bs_mem_copy(NULL, &req, sizeof(req), in_buf, sizeof(req));
+    p_fsr_rpc_joff_out_t rep = { 0.0f, 0.0f };
+    fsr_query_jitter_offset(s, req.index, req.phase_count, &rep.jitter_x, &rep.jitter_y);
+    (void)bs_mem_copy(NULL, out_buf, out_cap, &rep, sizeof(rep));
+    if (out_len) *out_len = (uint32_t)sizeof(rep);
+    return BS_FORGE_OK;
+}
+
+static int fsr_rpc_create_ctx(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                              void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    if (!in_buf || in_len < (uint32_t)sizeof(p_fsr_rpc_create_t) ||
+        !out_buf || out_cap < (uint32_t)sizeof(p_fsr_rpc_handle_t)) {
+        return BS_FORGE_ERR_INVALID;
+    }
+    p_fsr_rpc_create_t req;
+    (void)bs_mem_copy(NULL, &req, sizeof(req), in_buf, sizeof(req));
+    p_fsr_create_desc_t cd = {
+        req.is_fg, req.max_render_w, req.max_render_h, req.max_upscale_w, req.max_upscale_h,
+        req.flags, req.color_mtl_fmt, req.output_mtl_fmt, req.depth_mtl_fmt, req.motion_mtl_fmt
+    };
+    p_fsr_rpc_handle_t rep = { 0u };
+    int rc = fsr_create_ctx(s, &cd, &rep.handle);
+    if (rc != BS_FORGE_OK) return rc;
+    (void)bs_mem_copy(NULL, out_buf, out_cap, &rep, sizeof(rep));
+    if (out_len) *out_len = (uint32_t)sizeof(rep);
+    return BS_FORGE_OK;
+}
+
+static int fsr_rpc_destroy_ctx(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                               void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    (void)out_buf; (void)out_cap; (void)out_len;
+    if (!in_buf || in_len < (uint32_t)sizeof(p_fsr_rpc_handle_t)) return BS_FORGE_ERR_INVALID;
+    p_fsr_rpc_handle_t req;
+    (void)bs_mem_copy(NULL, &req, sizeof(req), in_buf, sizeof(req));
+    fsr_destroy_ctx(s, req.handle);
+    return BS_FORGE_OK;
+}
+
+static int fsr_rpc_prepare_disp(fsr_patron_ctx_t *s, const void *in_buf, uint32_t in_len,
+                                void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    if (!in_buf || in_len < (uint32_t)sizeof(p_fsr_rpc_dispatch_t) ||
+        !out_buf || out_cap < (uint32_t)sizeof(bs_core_fx_encode_t)) {
+        return BS_FORGE_ERR_INVALID;
+    }
+    p_fsr_rpc_dispatch_t req;
+    (void)bs_mem_copy(NULL, &req, sizeof(req), in_buf, sizeof(req));
+    p_fsr_dispatch_desc_t dd = {
+        req.ctx_handle, req.is_fg, req.color_slot, req.color_gen,
+        req.prev_color_slot, req.prev_color_gen, req.output_slot, req.output_gen,
+        req.depth_slot, req.depth_gen, req.motion_slot, req.motion_gen,
+        req.jitter_x, req.jitter_y, req.mv_scale_x, req.mv_scale_y,
+        req.pre_exposure, req.frame_time_delta_ms, req.camera_near, req.camera_far,
+        req.camera_fov_y, req.reset, req.enable_sharpening, req.sharpness
+    };
+    bs_core_fx_encode_t fxp;
+    int rc = fsr_prepare_dispatch(s, &dd, &fxp);
+    if (rc != BS_FORGE_OK) return rc;
+    (void)bs_mem_copy(NULL, out_buf, out_cap, &fxp, sizeof(fxp));
+    if (out_len) *out_len = (uint32_t)sizeof(fxp);
+    return BS_FORGE_OK;
+}
+
+static const fsr_rpc_fn_t kFsrRpcOps[P_FSR_RPC_OP_COUNT] = {
+    [P_FSR_RPC_OP_GET_CAPS]           = fsr_rpc_get_caps,
+    [P_FSR_RPC_OP_QUERY_RES]          = fsr_rpc_query_res,
+    [P_FSR_RPC_OP_QUERY_JITTER_PHASE] = fsr_rpc_query_jphase,
+    [P_FSR_RPC_OP_QUERY_JITTER_OFF]   = fsr_rpc_query_joff,
+    [P_FSR_RPC_OP_CREATE_CTX]         = fsr_rpc_create_ctx,
+    [P_FSR_RPC_OP_DESTROY_CTX]        = fsr_rpc_destroy_ctx,
+    [P_FSR_RPC_OP_PREPARE_DISP]       = fsr_rpc_prepare_disp,
+};
+
+static int fsr_rpc_call(void *ctx, uint32_t sub_op, const void *in_buf, uint32_t in_len,
+                        void *out_buf, uint32_t out_cap, uint32_t *out_len) {
+    fsr_patron_ctx_t *s = (fsr_patron_ctx_t *)ctx;
+    if (out_len) *out_len = 0u;
+    if (!s || sub_op >= P_FSR_RPC_OP_COUNT || !kFsrRpcOps[sub_op]) return BS_FORGE_ERR_INVALID;
+    return kFsrRpcOps[sub_op](s, in_buf, in_len, out_buf, out_cap, out_len);
+}
+
 static int fsr_patron_init(const bs_forge_services_v1_t *svc, void **out_ctx) {
     if (!svc || !out_ctx || !svc->lookup_service) return BS_FORGE_ERR_INVALID;
     const bs_forge_polish_service_v1_t *ps = bs_forge_lookup_polish_v1(svc);
@@ -253,6 +389,12 @@ static int fsr_patron_init(const bs_forge_services_v1_t *svc, void **out_ctx) {
     s->service.prepare_dispatch         = fsr_prepare_dispatch;
     s->service.execute_direct           = fsr_execute_direct;
 
+    s->rpc_service.size        = (uint32_t)sizeof(s->rpc_service);
+    s->rpc_service.abi_version = BS_GUEST_RPC_ABI_V1;
+    s->rpc_service.ctx         = s;
+    s->rpc_service.call        = fsr_rpc_call;
+    s->rpc_service.exec_batch  = NULL;
+
     if (svc->size >= (uint32_t)sizeof(bs_forge_services_v1_t) && svc->register_capability) {
         bs_cap_desc_v1_t cap = {
             (uint32_t)sizeof(bs_cap_desc_v1_t), BS_CAP_DOMAIN_POLISH,
@@ -260,6 +402,12 @@ static int fsr_patron_init(const bs_forge_services_v1_t *svc, void **out_ctx) {
             BS_CAP_PRIO_BUILTIN, BS_FORGE_ABI_VERSION, 0u, &s->service
         };
         (void)svc->register_capability(svc->host_ctx, svc->self_service_id, &cap);
+        bs_cap_desc_v1_t rpc_cap = {
+            (uint32_t)sizeof(bs_cap_desc_v1_t), BS_CAP_DOMAIN_POLISH,
+            P_FSR_RPC_CAP_NAME, "fsr.rpc.3.1", BS_CAP_VERSION(3u, 1u, 0u),
+            BS_CAP_PRIO_BUILTIN, BS_GUEST_RPC_ABI_V1, 0u, &s->rpc_service
+        };
+        (void)svc->register_capability(svc->host_ctx, svc->self_service_id, &rpc_cap);
     }
 
     *out_ctx = s;
@@ -287,6 +435,7 @@ static void *fsr_patron_query_service(void *ctx, const char *service_name) {
     fsr_patron_ctx_t *s = (fsr_patron_ctx_t *)ctx;
     if (!s || !service_name) return NULL;
     if (strcmp(service_name, P_FSR_SERVICE_NAME) == 0) return &s->service;
+    if (strcmp(service_name, P_FSR_RPC_CAP_NAME) == 0) return &s->rpc_service;
     return NULL;
 }
 
