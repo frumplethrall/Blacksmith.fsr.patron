@@ -1,0 +1,9 @@
+# Blacksmith Patron Self-Test Profile — fsr.patron
+schema = 1
+name = AMD FSR 3.1 / MetalFX Temporal Upscaler
+kind = upscaler
+capability = selftest.gfx.fsr
+requires =
+stage_ms = 2600
+show_huds = 1
+description = Upscales a half-resolution rotating RGB triangle through FSR and MetalFX Temporal.
