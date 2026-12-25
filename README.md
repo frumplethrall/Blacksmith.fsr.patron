@@ -2,7 +2,7 @@
 
 The **AMD FSR Patron (`fsr.patron`)** translates **AMD FidelityFX Super Resolution (`amd_fidelityfx_vk.dll`)** upscaling calls directly onto Apple Silicon **MetalFX** temporal upscaling — giving games with native FSR menus hardware-accelerated MetalFX upscaling and integrated Post-FX CAS sharpening.
 
-- **Patron Version:** `0.2.1.0` (Minimum Blacksmith SDK: `0.4.1.0`, `sdk_abi = 1`)
+- **Patron Version:** `0.2.1.0` (Minimum Blacksmith SDK: `0.4.2.0`, `sdk_abi = 1`)
 - **Provides:** `polish.fsr`, `guest.rpc.fsr`
 - **Requires:** None (Blacksmith Forge Runtime only)
 - **Bundled Wine Payload:** `amd_fidelityfx_vk.dll` (`wine_override = native`)
