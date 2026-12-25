@@ -34,27 +34,19 @@ flowchart LR
 
 ---
 
-## Installing (Players)
+## Installation & Build
 
-- **Recommended (1-Click):** Open [Blacksmith](https://github.com/frumplethrall/Blacksmith) → **03 PATRONS** → install **AMD FSR Upscaler Patron**.
-- **Manual:** Download `fsr.patron.zip` from [Releases](https://github.com/frumplethrall/Blacksmith.fsr.patron/releases), unzip `fsr.patron`, and drop it into `~/Library/Application Support/Blacksmith/Patrons/`.
-
----
-
-## Building, Auditing & Testing (Developers)
-
-Built strictly against an installed **[Blacksmith SDK](https://github.com/frumplethrall/Blacksmith.sdk)** (`BLACKSMITH_SDK`, default `~/Library/Application Support/Blacksmith/SDK`) + `llvm-mingw`:
-
-```sh
-make          # build signed build/fsr.patron (MH_BUNDLE + Wine PE DLL)
-make audit    # verify MH_BUNDLE, 1 export, 0 frameworks, 0 globals, PE DLL, deep codesign
-make test     # run FSR -> MetalFX GPU tests (MTL_DEBUG_LAYER=1)
-make release  # stage verified Release Build/Patrons/fsr.patron
-make install  # install into ~/Library/Application Support/Blacksmith/Patrons/
-```
+- **Blacksmith App:** Install and update `fsr.patron` from the **Patrons** tab in [Blacksmith.app](https://github.com/frumplethrall/Blacksmith). Blacksmith verifies the release archive against [`blacksmith-source.json`](blacksmith-source.json) before installing into `~/Library/Application Support/Blacksmith/Patrons/`.
+- **Building from Source:** Requires Apple Silicon macOS, an installed [Blacksmith SDK](https://github.com/frumplethrall/Blacksmith.sdk), and `llvm-mingw` for the guest PE shims:
+  ```sh
+  make          # Build signed fsr.patron (MH_BUNDLE + Wine PE shims)
+  make audit    # Verify bundle structure, single export, PE shims, and codesign
+  make test     # Run FSR to MetalFX GPU tests (MTL_DEBUG_LAYER=1)
+  make install  # Install into ~/Library/Application Support/Blacksmith/Patrons/
+  ```
 
 ---
 
-## Valid Source & Releases
+## Licensing
 
-Ships a verified `blacksmith-source.json` (`kind = "patron"`) stamped with live SHA-256 checksums on every GitHub Release for one-click updates in Blacksmith.
+- **Blacksmith AMD FSR Patron (`frumplethrall/Blacksmith.fsr.patron`):** [MIT License](LICENSE). Clean-room ABI translation shim bundling zero AMD FidelityFX SDK code or binaries (public FidelityFX C ABI conventions follow the MIT-licensed FidelityFX SDK). AMD, FidelityFX, and FSR are trademarks of Advanced Micro Devices, Inc.; this project is independent and unaffiliated.
